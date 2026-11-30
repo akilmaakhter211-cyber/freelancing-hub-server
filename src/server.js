@@ -1,30 +1,52 @@
-import  CRapp  from "./app.js";
+
+import CRapp from "./app.js";
 import { env } from "./config/env.js";
+
 import {
   connectDatabase,
   disconnectDatabase,
 } from "./config/database.js";
 
 async function startServer() {
-  const app = CRapp;
-
   try {
+    // Connect MongoDB before starting server
     await connectDatabase();
-    const server = app.listen(env.port, () => {
-      console.log(`FreelanceHub API listening on port ${env.port}`);
+
+    const server = CRapp.listen(env.port, () => {
+      console.log(
+        `FreelanceHub API listening on port ${env.port}`
+      );
     });
 
+    // Graceful shutdown
     const shutdown = async (signal) => {
-      console.log(`${signal} received, shutting down gracefully`);
+      console.log(
+        `${signal} received, shutting down gracefully`
+      );
 
       server.close(async () => {
-        await disconnectDatabase();
-        process.exit(0);
+        try {
+          await disconnectDatabase();
+
+          console.log("MongoDB disconnected successfully");
+
+          process.exit(0);
+        } catch (error) {
+          console.error(
+            "Database shutdown error:",
+            error.message
+          );
+
+          process.exit(1);
+        }
       });
 
       setTimeout(() => {
-        void disconnectDatabase();
-        process.exit(1);
+        console.error("Server shutdown timeout");
+
+        void disconnectDatabase().finally(() => {
+          process.exit(1);
+        });
       }, 10000).unref();
     };
 
@@ -35,8 +57,13 @@ async function startServer() {
     process.once("SIGTERM", () => {
       void shutdown("SIGTERM");
     });
+
   } catch (error) {
-    console.error("Failed to start FreelanceHub API:", error.message);
+    console.error(
+      "Failed to start FreelanceHub API:",
+      error.message
+    );
+
     process.exit(1);
   }
 }

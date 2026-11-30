@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 import { env } from "./env.js";
 
@@ -10,8 +11,25 @@ const connectionStates = {
 
 mongoose.set("bufferCommands", false);
 
+let connectionPromise = null;
+
+mongoose.connection.on("connected", () => {
+  console.log("MongoDB connected");
+});
+
+mongoose.connection.on("disconnected", () => {
+  console.warn("MongoDB disconnected");
+  connectionPromise = null;
+});
+
+mongoose.connection.on("error", (error) => {
+  console.error("MongoDB connection error:", error.message);
+});
+
 export function getDatabaseStatus() {
-  return connectionStates[mongoose.connection.readyState] || "unknown";
+  return (
+    connectionStates[mongoose.connection.readyState] || "unknown"
+  );
 }
 
 export async function connectDatabase() {
@@ -19,27 +37,31 @@ export async function connectDatabase() {
     throw new Error("MONGODB_URI is not configured");
   }
 
-  mongoose.connection.on("connected", () => {
-    console.log("MongoDB connected");
-  });
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
 
-  mongoose.connection.on("disconnected", () => {
-    console.warn("MongoDB disconnected");
-  });
+  if (connectionPromise) {
+    return connectionPromise;
+  }
 
-  mongoose.connection.on("error", (error) => {
-    console.error("MongoDB connection error:", error.message);
-  });
+  connectionPromise = mongoose
+    .connect(env.mongoUri, {
+      serverSelectionTimeoutMS: 10000,
+    })
+    .then(() => mongoose.connection)
+    .catch((error) => {
+      connectionPromise = null;
+      throw error;
+    });
 
-  await mongoose.connect(env.mongoUri, {
-    serverSelectionTimeoutMS: 10000,
-  });
-
-  return mongoose.connection;
+  return connectionPromise;
 }
 
 export async function disconnectDatabase() {
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }
+
+  connectionPromise = null;
 }

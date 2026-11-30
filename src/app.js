@@ -1,11 +1,15 @@
+
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import cookieParser from "cookie-parser";
+
 import { env } from "./config/env.js";
+import { connectDatabase } from "./config/database.js";
 import { apiRouter } from "./routes/index.js";
 import { stripeWebhook } from "./modules/payments/payment.controller.js";
+
 import {
   errorHandler,
   notFoundHandler,
@@ -15,27 +19,65 @@ export function createApp() {
   const app = express();
 
   app.disable("x-powered-by");
+
   app.use(helmet());
+
   app.use(
     cors({
       origin: env.clientUrls,
       credentials: true,
     })
   );
+
   app.use(compression());
   app.use(cookieParser());
+
+  // Ensure MongoDB connection before handling requests
+  app.use(async (req, res, next) => {
+    try {
+      await connectDatabase();
+      next();
+    } catch (error) {
+      console.error("Database connection failed:", error.message);
+
+      return res.status(503).json({
+        success: false,
+        message: "Database connection failed",
+      });
+    }
+  });
+
+  // Stripe webhook
   app.post(
     "/api/v1/webhooks/stripe",
-    express.raw({ type: "application/json", limit: "1mb" }),
+    express.raw({
+      type: "application/json",
+      limit: "1mb",
+    }),
     stripeWebhook
   );
-  app.use(express.json({ limit: "1mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
+  app.use(express.json({ limit: "1mb" }));
+
+  app.use(
+    express.urlencoded({
+      extended: true,
+      limit: "1mb",
+    })
+  );
+
+  // API routes
   app.use("/api/v1", apiRouter);
+
+  // Root route
   app.get("/", (req, res) => {
-    res.json({ message: "Welcome to the API" });
+    return res.status(200).json({
+      success: true,
+      message: "Welcome to FreelanceHub API",
+    });
   });
+
+  // Error handling
   app.use(notFoundHandler);
   app.use(errorHandler);
 
