@@ -46,24 +46,61 @@ export async function getMyProfile(req, res) {
   });
 }
 
-export async function updateMyProfile(req, res) {
-  const profile = await Profile.findOneAndUpdate(
-    { userId: req.auth.sub },
-    {
-      $set: req.validatedBody,
-      $setOnInsert: { userId: req.auth.sub },
-    },
-    {
-      upsert: true,
-      new: true,
-      runValidators: true,
-      setDefaultsOnInsert: true,
-    }
-  );
 
-  return successResponse(res, 200, "Profile updated successfully", {
-    profile,
-  });
+export async function updateMyProfile(req, res) {
+  try {
+    console.log("========== UPDATE PROFILE START ==========");
+
+    console.log("User ID:", req.auth?.sub);
+    console.log("Request Body:", JSON.stringify(req.body, null, 2));
+    console.log(
+      "Validated Body:",
+      JSON.stringify(req.validatedBody, null, 2)
+    );
+
+    const profile = await Profile.findOneAndUpdate(
+      { userId: req.auth.sub },
+      {
+        $set: req.validatedBody,
+        $setOnInsert: { userId: req.auth.sub },
+      },
+      {
+        upsert: true,
+        new: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      }
+    );
+
+    console.log("Profile updated successfully:", profile?._id);
+
+    console.log("========== UPDATE PROFILE SUCCESS ==========");
+
+    return successResponse(
+      res,
+      200,
+      "Profile updated successfully",
+      { profile }
+    );
+  } catch (error) {
+    console.error("========== UPDATE PROFILE ERROR ==========");
+    console.error("Error Name:", error.name);
+    console.error("Error Message:", error.message);
+    console.error("Error Code:", error.code);
+    console.error("Error Stack:", error.stack);
+
+    if (error instanceof mongoose.Error.ValidationError) {
+      console.error("Mongoose Validation Details:", error.errors);
+    }
+
+    if (error instanceof mongoose.Error.CastError) {
+      console.error("Mongoose Cast Error:", error);
+    }
+
+    console.error("========== END ERROR ==========");
+
+    throw error;
+  }
 }
 
 export async function uploadMyProfileImage(req, res) {
