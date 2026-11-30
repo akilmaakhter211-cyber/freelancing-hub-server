@@ -88,14 +88,39 @@ export async function getProjectMilestones(req, res) {
   });
 }
 
+
 export async function proposeMilestones(req, res) {
-  requireValidId(req.params.projectId, "Project");
-  const { milestones } = req.validatedBody;
-  const session = await mongoose.startSession();
-  let proposal;
+  let session;
 
   try {
+    console.log("========== PROPOSE MILESTONES START ==========");
+
+    console.log("Project ID:", req.params.projectId);
+    console.log("User ID:", req.auth?.sub);
+    console.log(
+      "Milestone Count:",
+      req.validatedBody?.milestones?.length
+    );
+    console.log(
+      "Milestone Data:",
+      JSON.stringify(req.validatedBody?.milestones, null, 2)
+    );
+
+    requireValidId(req.params.projectId, "Project");
+
+    const { milestones } = req.validatedBody;
+
+    console.log("STEP 1: Starting MongoDB session...");
+
+    session = await mongoose.startSession();
+
+    let proposal;
+
+    console.log("STEP 2: Starting transaction...");
+
     await session.withTransaction(async () => {
+      console.log("STEP 3: Finding project...");
+
       const project = await Project.findOne({
         _id: req.params.projectId,
         freelancerId: req.auth.sub,
@@ -105,6 +130,10 @@ export async function proposeMilestones(req, res) {
       if (!project) {
         throw new ApiError(404, "Active project not found");
       }
+
+      console.log("Project Found:", project._id);
+      console.log("Project Budget:", project.budgetMinor);
+
       if (
         !["not_proposed", "changes_requested"].includes(
           project.milestonePlanStatus
@@ -115,46 +144,104 @@ export async function proposeMilestones(req, res) {
           "Milestone plans can only be proposed or revised when requested"
         );
       }
-      if (!milestonePlanMatchesBudget(milestones, project.budgetMinor)) {
+
+      console.log("STEP 4: Checking milestone budget...");
+
+      const budgetMatches = milestonePlanMatchesBudget(
+        milestones,
+        project.budgetMinor
+      );
+
+      console.log("Budget Matches:", budgetMatches);
+
+      if (!budgetMatches) {
         throw new ApiError(
           400,
           "Milestone amounts must add up exactly to the project budget"
         );
       }
 
-      await Milestone.deleteMany(
+      console.log("STEP 5: Deleting old milestones...");
+
+      const deleteResult = await Milestone.deleteMany(
         { projectId: project._id },
         { session }
       );
-      const created = await Milestone.create(
-        milestones.map((milestone, index) => ({
-          projectId: project._id,
-          sequence: index + 1,
-          title: milestone.title,
-          description: milestone.description,
-          amountMinor: milestone.amountMinor,
-          currency: project.currency,
-          dueAt: milestone.dueAt,
-          status: "awaiting_client_approval",
-        })),
-        { session }
+
+      console.log("Deleted Milestones:", deleteResult.deletedCount);
+
+      console.log("STEP 6: Creating new milestones...");
+
+      const milestoneDocuments = milestones.map((milestone, index) => ({
+        projectId: project._id,
+        sequence: index + 1,
+        title: milestone.title,
+        description: milestone.description,
+        amountMinor: milestone.amountMinor,
+        currency: project.currency,
+        dueAt: milestone.dueAt,
+        status: "awaiting_client_approval",
+      }));
+
+      console.log(
+        "Milestone Documents:",
+        JSON.stringify(milestoneDocuments, null, 2)
       );
+
+      const created = await Milestone.create(
+        milestoneDocuments,
+        { session,
+          ordered: true,
+         }
+      );
+
+      console.log("Created Milestone Count:", created.length);
 
       project.milestonePlanStatus = "awaiting_client_approval";
       project.milestonePlanChangesNote = "";
-      await project.save({ session });
-      proposal = created;
-    });
-  } finally {
-    await session.endSession();
-  }
 
-  return successResponse(res, 201, "Milestone plan sent for client approval", {
-    milestones: proposal.map((milestone) =>
-      serializeMilestone(milestone, req.auth.role)
-    ),
-  });
+      console.log("STEP 7: Saving project...");
+
+      await project.save({ session });
+
+      proposal = created;
+
+      console.log("Transaction callback completed successfully.");
+    });
+
+    console.log("========== PROPOSE MILESTONES SUCCESS ==========");
+
+    return successResponse(
+      res,
+      201,
+      "Milestone plan sent for client approval",
+      {
+        milestones: proposal.map((milestone) =>
+          serializeMilestone(milestone, req.auth.role)
+        ),
+      }
+    );
+  } catch (error) {
+    console.error("========== PROPOSE MILESTONES ERROR ==========");
+    console.error("Error Name:", error.name);
+    console.error("Error Message:", error.message);
+    console.error("Error Code:", error.code);
+    console.error("Error Code Name:", error.codeName);
+    console.error("MongoDB Key Value:", error.keyValue);
+    console.error("MongoDB Key Pattern:", error.keyPattern);
+    console.error("Validation Errors:", error.errors);
+    console.error("Error Stack:", error.stack);
+    console.error("========== END PROPOSE MILESTONES ERROR ==========");
+
+    throw error;
+  } finally {
+    if (session) {
+      await session.endSession();
+      console.log("MongoDB session ended.");
+    }
+  }
 }
+
 
 export async function approveMilestonePlan(req, res) {
   requireValidId(req.params.projectId, "Project");
