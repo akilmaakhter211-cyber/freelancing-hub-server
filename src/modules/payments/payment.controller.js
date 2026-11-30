@@ -544,6 +544,13 @@ async function recordStripeEvent(event) {
         milestone.paymentStatus !== "checkout_pending" ||
         milestone.checkoutSessionId !== checkout.id
       ) {
+
+          console.log("[Stripe Webhook] Milestone mismatch:", {
+              status: milestone.status,
+              paymentStatus: milestone.paymentStatus,
+              savedSessionId: milestone.checkoutSessionId,
+              receivedSessionId: checkout.id,
+            });
         throw new ApiError(
           409,
           "Milestone is not awaiting this Checkout Session"
