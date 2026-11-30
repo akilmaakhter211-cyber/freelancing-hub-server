@@ -426,6 +426,7 @@ function stripeObjectId(value) {
   return typeof value === "string" ? value : value?.id;
 }
 
+
 async function recordStripeEvent(event) {
   if (event.livemode !== false) {
     throw new ApiError(400, "Live-mode Stripe events are not accepted");
@@ -434,94 +435,173 @@ async function recordStripeEvent(event) {
   const supportedEvents = new Set([
     "checkout.session.completed",
     "checkout.session.expired",
+    "checkout.session.async_payment_succeeded",
     "checkout.session.async_payment_failed",
   ]);
+
+  // Ignore unsupported Stripe events
   if (!supportedEvents.has(event.type)) {
-    return;
+    console.log("[Stripe Webhook] Ignored event:", event.type);
+    return { ignored: true, duplicate: false };
   }
 
   const checkout = event.data.object;
-  const isPaidEvent = event.type === "checkout.session.completed";
+
+  console.log("[Stripe Webhook] Processing:", {
+    eventId: event.id,
+    eventType: event.type,
+    sessionId: checkout.id,
+    paymentStatus: checkout.payment_status,
+  });
+
+  const isPaidEvent =
+    event.type === "checkout.session.completed" ||
+    event.type === "checkout.session.async_payment_succeeded";
+
+  // Do not mark unpaid checkout as paid
   if (isPaidEvent && checkout.payment_status !== "paid") {
     throw new ApiError(400, "Stripe has not confirmed this payment");
   }
 
   const transaction = await mongoose.startSession();
   let duplicate = false;
+
   try {
     await transaction.withTransaction(async () => {
+      // Check duplicate event
       const processed = await ProcessedStripeEvent.findOne({
         eventId: event.id,
       })
         .select("_id")
         .session(transaction);
+
       if (processed) {
         duplicate = true;
+        console.log("[Stripe Webhook] Duplicate event:", event.id);
         return;
       }
 
+      // Find payment using Checkout Session ID
       const payment = await Payment.findOne({
         stripeCheckoutSessionId: checkout.id,
       }).session(transaction);
+
       if (!payment) {
-        throw new ApiError(409, "Checkout session is not associated with a payment");
-      }
-      if (payment.isDemo) {
-        throw new ApiError(409, "Demo payment records cannot be processed by Stripe");
+        throw new ApiError(
+          409,
+          `Payment not found for Checkout Session: ${checkout.id}`
+        );
       }
 
+      if (payment.isDemo) {
+        throw new ApiError(409, "Demo payment cannot be processed by Stripe");
+      }
+
+      // Validate Stripe metadata and payment information
       if (
         payment.amountMinor !== checkout.amount_total ||
-        payment.currency.toLowerCase() !== checkout.currency ||
+        payment.currency.toLowerCase() !== checkout.currency?.toLowerCase() ||
         payment.clientId.toString() !== checkout.metadata?.clientId ||
         payment.projectId.toString() !== checkout.metadata?.projectId ||
         payment.milestoneId.toString() !== checkout.metadata?.milestoneId
       ) {
-        throw new ApiError(400, "Stripe session does not match the recorded payment");
+        throw new ApiError(
+          400,
+          "Stripe Checkout Session does not match the recorded payment"
+        );
       }
 
-      if (payment.status !== "paid") {
-        const milestone = await Milestone.findOne({
-          _id: payment.milestoneId,
-          projectId: payment.projectId,
-          status: "awaiting_payment",
-          paymentStatus: "checkout_pending",
-          checkoutSessionId: checkout.id,
-        }).session(transaction);
+      // Find associated milestone
+      const milestone = await Milestone.findOne({
+        _id: payment.milestoneId,
+        projectId: payment.projectId,
+      }).session(transaction);
 
-        if (!milestone) {
-          throw new ApiError(409, "Milestone is not awaiting this payment");
-        }
+      if (!milestone) {
+        throw new ApiError(404, "Associated milestone not found");
+      }
 
-        if (isPaidEvent) {
-          payment.status = "paid";
-          payment.stripePaymentIntentId = stripeObjectId(
-            checkout.payment_intent
+      // If already paid, don't process the payment again
+      if (payment.status === "paid") {
+        if (!isPaidEvent) {
+          throw new ApiError(
+            409,
+            "A paid payment cannot be changed to failed"
           );
-          payment.paidAt = new Date();
-          milestone.paymentStatus = "paid";
-          milestone.status = "ready_to_start";
-          milestone.paidAt = new Date();
-        } else {
-          payment.status = "failed";
-          payment.failedAt = new Date();
-          milestone.paymentStatus = "unpaid";
-          milestone.checkoutRequestId = null;
-          milestone.checkoutSessionId = null;
-          milestone.checkoutUrl = null;
-          milestone.checkoutExpiresAt = null;
         }
 
-        await payment.save({ session: transaction });
-        await milestone.save({ session: transaction });
+        await ProcessedStripeEvent.create(
+          [{ eventId: event.id, eventType: event.type }],
+          { session: transaction }
+        );
+
+        return;
       }
 
+      // Verify that this Checkout Session belongs to the pending milestone
+      if (
+        milestone.status !== "awaiting_payment" ||
+        milestone.paymentStatus !== "checkout_pending" ||
+        milestone.checkoutSessionId !== checkout.id
+      ) {
+        throw new ApiError(
+          409,
+          "Milestone is not awaiting this Checkout Session"
+        );
+      }
+
+      if (isPaidEvent) {
+        // Payment successful
+        payment.status = "paid";
+        payment.stripePaymentIntentId = stripeObjectId(
+          checkout.payment_intent
+        );
+        payment.paidAt = new Date();
+
+        milestone.paymentStatus = "paid";
+        milestone.status = "ready_to_start";
+        milestone.paidAt = new Date();
+
+        console.log("[Stripe Webhook] Payment successful:", {
+          paymentId: payment._id.toString(),
+          milestoneId: milestone._id.toString(),
+        });
+      } else {
+        // Checkout expired or asynchronous payment failed
+        payment.status = "failed";
+        payment.failedAt = new Date();
+
+        milestone.paymentStatus = "unpaid";
+        milestone.checkoutRequestId = null;
+        milestone.checkoutSessionId = null;
+        milestone.checkoutUrl = null;
+        milestone.checkoutExpiresAt = null;
+
+        console.log("[Stripe Webhook] Payment failed:", {
+          paymentId: payment._id.toString(),
+          milestoneId: milestone._id.toString(),
+        });
+      }
+
+      await payment.save({ session: transaction });
+      await milestone.save({ session: transaction });
+
+      // Save processed event to prevent duplicate processing
       await ProcessedStripeEvent.create(
         [{ eventId: event.id, eventType: event.type }],
         { session: transaction }
       );
     });
+
   } catch (error) {
+    console.error("[Stripe Webhook] Processing failed:", {
+      eventId: event.id,
+      eventType: event.type,
+      message: error.message,
+      code: error.code,
+      stack: error.stack,
+    });
+
     if (
       error?.code === 11000 &&
       (await ProcessedStripeEvent.exists({ eventId: event.id }))
@@ -534,15 +614,57 @@ async function recordStripeEvent(event) {
     await transaction.endSession();
   }
 
-  return { duplicate };
+  return {
+    ignored: false,
+    duplicate,
+  };
 }
 
+
+
 export async function stripeWebhook(req, res) {
-  const event = constructStripeEvent(req.body, req.get("stripe-signature"));
-  const result = await recordStripeEvent(event);
-  return successResponse(
-    res,
-    200,
-    result?.duplicate ? "Stripe event already processed" : "Stripe event processed"
-  );
+  console.log("\n========== STRIPE WEBHOOK RECEIVED ==========");
+
+  try {
+    console.log("Content-Type:", req.headers["content-type"]);
+    console.log("Is Buffer:", Buffer.isBuffer(req.body));
+    console.log(
+      "Body Length:",
+      Buffer.isBuffer(req.body) ? req.body.length : "Not a Buffer"
+    );
+    console.log(
+      "Signature Present:",
+      Boolean(req.get("stripe-signature"))
+    );
+
+    const event = constructStripeEvent(
+      req.body,
+      req.get("stripe-signature")
+    );
+
+    console.log("Event ID:", event.id);
+    console.log("Event Type:", event.type);
+
+    const result = await recordStripeEvent(event);
+
+    console.log("Webhook Result:", result);
+    console.log("========== STRIPE WEBHOOK COMPLETED ==========\n");
+
+    return successResponse(res, 200, result.ignored
+      ? "Stripe event ignored"
+      : result.duplicate
+        ? "Stripe event already processed"
+        : "Stripe event processed"
+    );
+
+  } catch (error) {
+    console.error("\n========== STRIPE WEBHOOK ERROR ==========");
+    console.error("Message:", error.message);
+    console.error("Status:", error.statusCode || error.status);
+    console.error("Stack:", error.stack);
+    console.error("===========================================\n");
+
+    throw error;
+  }
 }
+
