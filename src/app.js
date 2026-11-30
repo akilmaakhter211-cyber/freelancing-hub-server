@@ -33,8 +33,15 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
   app.use("/api/v1", apiRouter);
+  app.get("/", (req, res) => {
+    res.json({ message: "Welcome to the API" });
+  });
   app.use(notFoundHandler);
   app.use(errorHandler);
 
   return app;
 }
+
+const CRapp = createApp();
+
+export default CRapp;

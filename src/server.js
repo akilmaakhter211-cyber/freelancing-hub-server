@@ -1,4 +1,4 @@
-import { createApp } from "./app.js";
+import  CRapp  from "./app.js";
 import { env } from "./config/env.js";
 import {
   connectDatabase,
@@ -6,7 +6,7 @@ import {
 } from "./config/database.js";
 
 async function startServer() {
-  const app = createApp();
+  const app = CRapp;
 
   try {
     await connectDatabase();
