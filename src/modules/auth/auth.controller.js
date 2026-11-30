@@ -24,7 +24,7 @@ function refreshCookieOptions() {
   return {
     httpOnly: true,
     secure: env.nodeEnv === "production",
-    sameSite: "lax",
+    sameSite: env.nodeEnv === "production" ? "none" : "lax",
     path: "/api/v1/auth",
     maxAge: 7 * 24 * 60 * 60 * 1000,
   };
@@ -251,7 +251,7 @@ export async function logout(req, res) {
 
   res.clearCookie("refreshToken", {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: env.nodeEnv === "production" ? "none" : "lax",
     path: "/api/v1/auth",
   });
   return successResponse(res, 200, "Logout successful");
